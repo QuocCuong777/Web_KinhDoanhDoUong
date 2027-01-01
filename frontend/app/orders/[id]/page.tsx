@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
+import { useConfirm, useToast } from '@/components/Providers';
 import { getToken } from '@/lib/auth';
 import { cancelOrder, getOrder } from '@/lib/api';
 import type { OrderDetail } from '@/lib/types';
@@ -12,10 +13,12 @@ import { orderStatusLabel, paymentMethodLabel } from '@/lib/order';
 
 type Props = { params: { id: string } };
 
-const statusSteps = ['pending', 'confirmed', 'preparing', 'delivering', 'completed'];
+const statusSteps = ['pending', 'confirmed', 'preparing', 'shipping', 'completed'];
 
 export default function OrderDetailPage({ params }: Props) {
   const router = useRouter();
+  const { confirm } = useConfirm();
+  const { toast } = useToast();
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
@@ -34,13 +37,22 @@ export default function OrderDetailPage({ params }: Props) {
   async function handleCancel() {
     const token = getToken();
     if (!token || !order) return;
+    const ok = await confirm({
+      title: `Hủy đơn hàng ${order.orderCode}?`,
+      description: 'Đơn hàng sẽ chuyển sang trạng thái Đã hủy và không thể hoàn tác.',
+      confirmText: 'Xác nhận hủy',
+      cancelText: 'Quay lại',
+      danger: true
+    });
+    if (!ok) return;
     setCancelling(true);
     try {
       await cancelOrder(token, order.orderId);
       const refreshed = await getOrder(token, order.orderId);
       setOrder(refreshed);
+      toast('Đã hủy đơn hàng thành công', 'info');
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Hủy đơn thất bại');
+      toast(err instanceof Error ? err.message : 'Hủy đơn thất bại', 'error');
     } finally {
       setCancelling(false);
     }
@@ -159,10 +171,14 @@ export default function OrderDetailPage({ params }: Props) {
                   {order.items.map((item) => (
                     <div key={item.orderItemId} className="flex flex-col gap-2 rounded-xl border border-[#e9dccf] bg-[#f8f5f0] p-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="text-sm text-[#6b5e55]">
-                        <div className="font-medium text-[#2e211b]">{item.quantity} × {item.variantId}</div>
-                        <div className="whitespace-normal break-words">
+                        <div className="font-semibold text-[#2e211b]">
+                          {item.quantity} × {item.productName || `Món #${item.variantId}`}
+                          {item.size ? ` (Size ${item.size})` : ''}
+                        </div>
+                        <div className="whitespace-normal break-words text-xs text-[#8c7a6b]">
                           {item.sugarLevel && `Đường: ${item.sugarLevel}`}
                           {item.iceLevel && ` · Đá: ${item.iceLevel}`}
+                          {item.toppings?.length > 0 && ` · + ${item.toppings.map((t) => t.name || `Topping #${t.toppingId}`).join(', ')}`}
                           {item.note ? ` · Ghi chú: ${item.note}` : ''}
                         </div>
                       </div>

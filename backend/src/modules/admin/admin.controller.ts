@@ -71,8 +71,12 @@ export class AdminController {
 
   // ORDERS
   @Get('orders')
-  getOrders(@Query('status') status?: string, @Query('search') search?: string) {
-    return this.adminService.getOrders(status, search);
+  getOrders(
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('customerType') customerType?: string
+  ) {
+    return this.adminService.getOrders(status, search, customerType);
   }
 
   @Get('orders/:id')
@@ -89,6 +93,14 @@ export class AdminController {
   ) {
     const targetStatus = status || bodyStatus || '';
     return this.adminService.updateOrderStatus(id, targetStatus, note);
+  }
+
+  @Patch('orders/:id/payment-status')
+  updatePaymentStatus(
+    @Param('id', ParseIntPipe) id: number,
+    @Body('status') status: string
+  ) {
+    return this.adminService.updatePaymentStatus(id, status);
   }
 
   // PRODUCTS & VARIANTS

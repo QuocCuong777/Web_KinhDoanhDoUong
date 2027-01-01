@@ -5,6 +5,7 @@ import Script from 'next/script';
 import { useRouter } from 'next/navigation';
 import { useState, useCallback } from 'react';
 import Header from '@/components/Header';
+import { useCart, useToast } from '@/components/Providers';
 import { register, loginWithGoogle, loginWithFacebook } from '@/lib/api';
 
 /* ── Khai báo type cho Google & Facebook SDK ─────────────────────── */
@@ -28,6 +29,8 @@ declare global {
 
 export default function RegisterPage() {
   const router = useRouter();
+  const { mergeGuestCartToUser } = useCart();
+  const { toast } = useToast();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -38,13 +41,15 @@ export default function RegisterPage() {
 
   /* ── Xử lý kết quả sau khi đăng nhập/đăng ký thành công ──────── */
   const handleAuthSuccess = useCallback(
-    (res: { accessToken: string; user: { role: string } }) => {
+    async (res: { accessToken: string; user: { role: string; fullName?: string } }) => {
       localStorage.setItem('accessToken', res.accessToken);
       localStorage.setItem('user', JSON.stringify(res.user));
+      await mergeGuestCartToUser(res.accessToken);
+      toast(`Đăng ký thành công! Chào mừng ${res.user.fullName || 'bạn'}.`, 'success');
       router.push('/');
       router.refresh();
     },
-    [router]
+    [router, mergeGuestCartToUser, toast]
   );
 
   /* ── Đăng ký Email / Password ─────────────────────────────────── */

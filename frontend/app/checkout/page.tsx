@@ -1,17 +1,34 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import {
+  MapPin,
+  Tag,
+  CheckCircle2,
+  X,
+  Banknote,
+  QrCode,
+  Wallet,
+  CreditCard,
+  Loader2,
+  Sparkles,
+  Copy,
+  Check,
+  Clock,
+  AlertTriangle
+} from 'lucide-react';
 import Header from '@/components/Header';
+import { useCart, useToast } from '@/components/Providers';
 import { getToken } from '@/lib/auth';
-import { clearCart, createGuestOrder, createOrder, getAddresses, getCart, getProfile } from '@/lib/api';
+import { clearCart, createGuestOrder, createOrder, getAddresses, getCart, getProfile, validateCoupon } from '@/lib/api';
 import {
   clearGuestCart,
   getGuestCart,
   guestCartToOrderItems
 } from '@/lib/guest-cart';
-import type { Address, Cart, OrderDetail } from '@/lib/types';
+import type { Address, Cart, CouponValidationResult, OrderDetail } from '@/lib/types';
 import { formatPrice } from '@/lib/format';
 
 const SHIPPING_FEE = 15000;
@@ -19,11 +36,16 @@ const QR_TIMEOUT_SECONDS = 15 * 60; // 15 phút
 
 export default function CheckoutPage() {
   const router = useRouter();
+  const { refreshCartCount } = useCart();
+  const { toast } = useToast();
   const [cart, setCart] = useState<Cart | null>(null);
   const [isGuest, setIsGuest] = useState(false);
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [addressId, setAddressId] = useState<number | ''>('');
   const [couponCode, setCouponCode] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<CouponValidationResult | null>(null);
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
+  const [couponError, setCouponError] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cod');
   const [note, setNote] = useState('');
   const [shipReceiverName, setShipReceiverName] = useState('');
@@ -88,6 +110,7 @@ export default function CheckoutPage() {
     }
     setCart(guestCart);
     setIsGuest(true);
+    setPaymentMethod('bank_transfer');
     setLoading(false);
   }, [router]);
 
@@ -106,22 +129,19 @@ export default function CheckoutPage() {
 
   function handleGetLocation() {
     if (!navigator.geolocation) {
-      alert('Trình duyệt của bạn không hỗ trợ định vị GPS.');
+      toast('Trình duyệt của bạn không hỗ trợ định vị GPS.', 'error');
       return;
     }
-    
+
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       async (position) => {
         const { latitude, longitude } = position.coords;
         try {
-          // Gọi qua proxy API nội bộ để tránh lỗi CORS từ browser
           const res = await fetch(`/api/geocode?lat=${latitude}&lon=${longitude}`);
           const data = await res.json();
           if (data && data.address) {
             const addr = data.address;
-            
-            // Xử lý bóc tách dữ liệu địa chỉ
             const province = addr.city || addr.state || addr.province || '';
             const district = addr.suburb || addr.county || addr.city_district || addr.district || '';
             const ward = addr.quarter || addr.village || addr.neighbourhood || addr.residential || '';
@@ -131,27 +151,53 @@ export default function CheckoutPage() {
             setShipDistrict(district);
             setShipWard(ward);
             setShipStreet(street);
+            toast('Đã tự động điền địa chỉ theo vị trí GPS!', 'success');
           }
-        } catch (err) {
-          alert('Không thể dịch tọa độ sang địa chỉ. Vui lòng thử lại.');
+        } catch {
+          toast('Không thể dịch tọa độ sang địa chỉ. Vui lòng thử lại.', 'error');
         } finally {
           setLocating(false);
         }
       },
       (err) => {
-        alert('Lỗi lấy định vị (Hãy chắc chắn bạn đã cho phép trang web truy cập vị trí): ' + err.message);
+        toast('Không lấy được vị trí GPS: ' + err.message, 'error');
         setLocating(false);
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   }
 
-  const shippingFee =
-    !isGuest && couponCode.toUpperCase() === 'FREESHIP' ? 0 : SHIPPING_FEE;
-  const estimatedDiscount =
-    !isGuest && couponCode.toUpperCase() === 'WELCOME10'
-      ? Math.min((cart?.subtotal ?? 0) * 0.1, 30000)
-      : 0;
+  async function handleApplyCoupon() {
+    const token = getToken();
+    if (!token || !cart) return;
+    if (!couponCode.trim()) {
+      setCouponError('Vui lòng nhập mã giảm giá');
+      return;
+    }
+    setValidatingCoupon(true);
+    setCouponError('');
+    try {
+      const result = await validateCoupon(token, couponCode.trim(), cart.subtotal);
+      setAppliedCoupon(result);
+      toast(result.message, 'success');
+    } catch (err) {
+      setAppliedCoupon(null);
+      const msg = err instanceof Error ? err.message : 'Mã giảm giá không hợp lệ';
+      setCouponError(msg);
+      toast(msg, 'error');
+    } finally {
+      setValidatingCoupon(false);
+    }
+  }
+
+  function handleRemoveCoupon() {
+    setAppliedCoupon(null);
+    setCouponCode('');
+    setCouponError('');
+  }
+
+  const shippingFee = appliedCoupon ? appliedCoupon.shippingFee : SHIPPING_FEE;
+  const estimatedDiscount = appliedCoupon ? appliedCoupon.discount : 0;
   const estimatedTotal = Math.max(0, (cart?.subtotal ?? 0) - estimatedDiscount + shippingFee);
   const estimatedPoints = isGuest ? 0 : Math.floor(estimatedTotal / 10000);
 
@@ -162,6 +208,13 @@ export default function CheckoutPage() {
 
     try {
       if (isGuest && cart) {
+        if (paymentMethod === 'cod') {
+          const msg = 'Khách vãng lai bắt buộc thanh toán trước (Chuyển khoản QR, MoMo hoặc VNPay).';
+          setError(msg);
+          toast(msg, 'error');
+          setSubmitting(false);
+          return;
+        }
         const order = await createGuestOrder({
           items: guestCartToOrderItems(cart),
           paymentMethod,
@@ -183,6 +236,8 @@ export default function CheckoutPage() {
           setShowQRModal(true);
         } else {
           clearGuestCart();
+          await refreshCartCount();
+          toast('Đặt hàng thành công!', 'success');
           router.push('/orders/confirm');
         }
         return;
@@ -193,7 +248,7 @@ export default function CheckoutPage() {
 
       const order = await createOrder(token, {
         addressId: addressId || undefined,
-        couponCode: couponCode || undefined,
+        couponCode: appliedCoupon?.code || (couponCode.trim() || undefined),
         paymentMethod,
         note: note || undefined,
         shipReceiverName,
@@ -203,7 +258,7 @@ export default function CheckoutPage() {
         shipWard,
         shipStreet
       });
-      
+
       if (order.checkoutUrl) {
         window.location.href = order.checkoutUrl;
       } else if (order.bankTransferInfo) {
@@ -211,8 +266,9 @@ export default function CheckoutPage() {
         setQrCountdown(QR_TIMEOUT_SECONDS);
         setShowQRModal(true);
       } else {
-        // COD hoặc case khác: backend đã clear cart, clear frontend state
         await clearCart(token).catch(() => {});
+        await refreshCartCount();
+        toast('Đặt hàng thành công!', 'success');
         router.push(`/orders/${order.orderId}`);
       }
     } catch (err) {
@@ -269,18 +325,15 @@ export default function CheckoutPage() {
                 )}
 
                 <div className="flex items-center justify-between border-b border-[#e9dccf] pb-3">
-                  <h3 className="text-lg font-semibold text-[#2e211b]">Thông tin giao hàng</h3>
+                  <h3 className="text-lg font-bold text-[#2e211b]">Thông tin giao hàng</h3>
                   <button
                     type="button"
                     onClick={handleGetLocation}
                     disabled={locating}
-                    className="flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-600 transition hover:bg-blue-100 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-600 transition hover:bg-blue-100 disabled:opacity-50"
                   >
-                    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                    {locating ? 'Đang định vị...' : '📍 Dùng định vị của tôi'}
+                    {locating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MapPin className="h-3.5 w-3.5" />}
+                    {locating ? 'Đang định vị...' : 'Dùng vị trí của tôi'}
                   </button>
                 </div>
 
@@ -332,26 +385,110 @@ export default function CheckoutPage() {
                 />
 
                 {!isGuest && (
-                  <input
-                    placeholder="Mã giảm giá (WELCOME10, FREESHIP)"
-                    value={couponCode}
-                    onChange={(e) => setCouponCode(e.target.value)}
-                    className="w-full rounded-xl border border-[#e9dccf] bg-[#fffcf8] px-4 py-3 text-[#2e211b]"
-                  />
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#6b5e55]">
+                      <Tag className="h-3.5 w-3.5 text-[#d97745]" />
+                      Mã giảm giá
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        placeholder="Nhập mã (VD: WELCOME10, FREESHIP)"
+                        value={couponCode}
+                        onChange={(e) => {
+                          setCouponCode(e.target.value.toUpperCase());
+                          if (appliedCoupon) setAppliedCoupon(null);
+                          if (couponError) setCouponError('');
+                        }}
+                        className="flex-1 rounded-xl border border-[#e9dccf] bg-[#fffcf8] px-4 py-3 text-sm font-medium uppercase text-[#2e211b] outline-none transition focus:border-[#d97745]"
+                      />
+                      {appliedCoupon ? (
+                        <button
+                          type="button"
+                          onClick={handleRemoveCoupon}
+                          className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-600 transition hover:bg-rose-100"
+                        >
+                          <X className="h-4 w-4" />
+                          Bỏ mã
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleApplyCoupon}
+                          disabled={validatingCoupon || !couponCode.trim()}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#6f4e37] px-5 py-3 text-xs font-bold text-white transition hover:bg-[#c08a4b] disabled:opacity-50"
+                        >
+                          {validatingCoupon && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          Áp dụng
+                        </button>
+                      )}
+                    </div>
+                    {appliedCoupon && (
+                      <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                        <CheckCircle2 className="h-4 w-4" />
+                        {appliedCoupon.message}
+                      </p>
+                    )}
+                    {couponError && <p className="text-xs font-medium text-rose-600">{couponError}</p>}
+                  </div>
                 )}
 
                 <div>
-                  <label className="mb-2 block text-sm text-[#6b5e55]">Phương thức thanh toán</label>
-                  <select
-                    value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value)}
-                    className="w-full rounded-xl border border-[#e9dccf] bg-[#fffcf8] px-4 py-3 text-[#2e211b]"
-                  >
-                    <option value="cod">COD — Thanh toán khi nhận</option>
-                    <option value="momo">MoMo</option>
-                    <option value="vnpay">VNPay</option>
-                    <option value="bank_transfer">Chuyển khoản QR ngân hàng (MB Bank)</option>
-                  </select>
+                  <label className="mb-2.5 block text-xs font-bold uppercase tracking-wider text-[#6b5e55]">
+                    Phương thức thanh toán
+                  </label>
+                  {isGuest && (
+                    <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
+                      Khách vãng lai bắt buộc thanh toán trước (Chuyển khoản QR, MoMo hoặc VNPay).{' '}
+                      <Link href="/login" className="font-bold underline">
+                        Đăng nhập
+                      </Link>{' '}
+                      nếu muốn thanh toán tiền mặt (COD).
+                    </p>
+                  )}
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {[
+                      { id: 'cod', label: 'Tiền mặt (COD)', desc: 'Thanh toán khi nhận hàng', Icon: Banknote },
+                      { id: 'bank_transfer', label: 'Chuyển khoản QR', desc: 'VietQR nhanh qua app ngân hàng', Icon: QrCode },
+                      { id: 'momo', label: 'Ví MoMo', desc: 'Thanh toán qua cổng MoMo', Icon: Wallet },
+                      { id: 'vnpay', label: 'VNPay', desc: 'Thẻ ATM / QR VNPay', Icon: CreditCard }
+                    ].map(({ id, label, desc, Icon }) => {
+                      const disabledForGuest = isGuest && id === 'cod';
+                      const active = paymentMethod === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          disabled={disabledForGuest}
+                          onClick={() => !disabledForGuest && setPaymentMethod(id)}
+                          className={`flex items-start gap-3 rounded-2xl border p-3.5 text-left transition ${
+                            disabledForGuest
+                              ? 'cursor-not-allowed border-[#e9dccf] bg-[#f8f5f0] opacity-55'
+                              : active
+                                ? 'border-[#d97745] bg-[#fdf6ef] ring-2 ring-[#d97745]/20'
+                                : 'border-[#e9dccf] bg-[#fffcf8] hover:border-[#c08a4b]'
+                          }`}
+                        >
+                          <div
+                            className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                              disabledForGuest
+                                ? 'bg-[#e9dccf] text-[#8c7a6b]'
+                                : active
+                                  ? 'bg-[#d97745] text-white'
+                                  : 'bg-[#f4ece3] text-[#6f4e37]'
+                            }`}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </div>
+                          <div>
+                            <p className="text-sm font-bold text-[#2e211b]">{label}</p>
+                            <p className="text-xs text-[#8c7a6b]">
+                              {disabledForGuest ? 'Chỉ áp dụng cho thành viên đã đăng nhập' : desc}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <textarea
@@ -455,16 +592,18 @@ export default function CheckoutPage() {
     });
   }
 
-  function handleCloseQRModal() {
+  async function handleCloseQRModal() {
     if (countdownRef.current) clearInterval(countdownRef.current);
     setShowQRModal(false);
     if (qrOrder) {
       if (isGuest) {
         clearGuestCart();
+        await refreshCartCount();
         router.push('/orders/confirm');
       } else {
         const token = getToken();
-        if (token) clearCart(token).catch(() => {});
+        if (token) await clearCart(token).catch(() => {});
+        await refreshCartCount();
         router.push(`/orders/${qrOrder.orderId}`);
       }
     }

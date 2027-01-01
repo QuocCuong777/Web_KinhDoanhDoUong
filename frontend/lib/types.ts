@@ -1,3 +1,39 @@
+export interface Banner {
+  bannerId: number;
+  image: string;
+  title: string | null;
+  link: string | null;
+  sortOrder: number;
+}
+
+export interface CouponValidationResult {
+  code: string;
+  discountType: string;
+  discountValue: number;
+  isFreeship: boolean;
+  discount: number;
+  shippingFee: number;
+  message: string;
+}
+
+export interface AiProductSuggestion {
+  productId: number;
+  name: string;
+  slug: string;
+  categoryName: string | null;
+  thumbnail: string | null;
+  minPrice: number;
+  defaultVariantId: number | null;
+  defaultSize: string | null;
+}
+
+export interface AiChatResponse {
+  reply: string;
+  products: AiProductSuggestion[];
+  quickReplies?: string[];
+  mode: 'gemini' | 'fallback' | 'guardrail';
+}
+
 export interface Category {
   categoryId: number;
   parentId: number | null;
@@ -132,13 +168,15 @@ export interface OrderDetail extends Order {
   items: {
     orderItemId: number;
     variantId: number;
+    productName?: string;
+    size?: string;
     quantity: number;
     unitPrice: number;
     lineTotal: number;
     sugarLevel: string | null;
     iceLevel: string | null;
     note: string | null;
-    toppings: { toppingId: number; quantity: number; price: number }[];
+    toppings: { toppingId: number; name?: string; quantity: number; price: number }[];
   }[];
   payment: {
     paymentId: number;

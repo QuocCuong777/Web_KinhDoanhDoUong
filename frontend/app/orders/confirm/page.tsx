@@ -48,12 +48,20 @@ function OrderContent({ order }: { order: OrderDetail }) {
         <h2 className="font-semibold text-[#2e211b]">Chi tiết món</h2>
         <div className="mt-4 space-y-3">
           {order.items.map((item) => (
-            <div key={item.orderItemId} className="flex justify-between text-sm text-[#6b5e55]">
-              <span>
-                Variant #{item.variantId} x{item.quantity}
-                {item.sugarLevel && ` · ${item.sugarLevel}`}
-              </span>
-              <span>{formatPrice(item.lineTotal)}</span>
+            <div key={item.orderItemId} className="flex items-start justify-between gap-3 text-sm text-[#6b5e55]">
+              <div>
+                <span className="font-semibold text-[#2e211b]">
+                  {item.productName || `Món #${item.variantId}`}
+                  {item.size ? ` (Size ${item.size})` : ''} × {item.quantity}
+                </span>
+                <p className="text-xs text-[#8c7a6b]">
+                  {item.sugarLevel && `Đường ${item.sugarLevel}`}
+                  {item.iceLevel && ` · ${item.iceLevel}`}
+                  {item.toppings?.length > 0 && ` · + ${item.toppings.map((t) => t.name || `Topping #${t.toppingId}`).join(', ')}`}
+                  {item.note && ` · Ghi chú: ${item.note}`}
+                </p>
+              </div>
+              <span className="shrink-0 font-semibold text-[#2e211b]">{formatPrice(item.lineTotal)}</span>
             </div>
           ))}
         </div>

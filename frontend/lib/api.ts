@@ -1,8 +1,11 @@
 import type {
   Address,
+  AiChatResponse,
   AuthResponse,
+  Banner,
   Cart,
   Category,
+  CouponValidationResult,
   Order,
   OrderDetail,
   ProductDetail,
@@ -44,6 +47,10 @@ function authHeaders(token: string) {
 
 export function getCategories() {
   return fetchApi<Category[]>('/categories');
+}
+
+export function getBanners() {
+  return fetchApi<Banner[]>('/banners');
 }
 
 export interface ProductListResponse {
@@ -235,6 +242,31 @@ export function createOrder(
     method: 'POST',
     headers: authHeaders(token),
     body: JSON.stringify(body)
+  });
+}
+
+export function validateCoupon(token: string, code: string, subtotal: number) {
+  return fetchApi<CouponValidationResult>('/orders/validate-coupon', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ code, subtotal })
+  });
+}
+
+export function forgotPassword(email: string) {
+  return fetchApi<{ message: string }>('/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email })
+  });
+}
+
+export function askAiBarista(
+  message: string,
+  history: { role: 'user' | 'assistant'; content: string }[]
+) {
+  return fetchApi<AiChatResponse>('/ai/chat', {
+    method: 'POST',
+    body: JSON.stringify({ message, history })
   });
 }
 

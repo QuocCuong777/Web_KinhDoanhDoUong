@@ -5,7 +5,7 @@ import { join } from 'path';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { PaymentModule } from './payment/payment.module';
-import { entities } from './entities';
+import { entities, Banner } from './entities';
 import { AuthModule } from './modules/auth/auth.module';
 import { CategoriesModule } from './modules/categories/categories.module';
 import { ProductsModule } from './modules/products/products.module';
@@ -15,6 +15,7 @@ import { AddressesModule } from './modules/addresses/addresses.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { FavoritesModule } from './modules/favorites/favorites.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { AiModule } from './modules/ai/ai.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { AdminModule } from './modules/admin/admin.module';
       logging: true,
       charset: 'utf8mb4'
     }),
+    TypeOrmModule.forFeature([Banner]),
     AuthModule,
     CategoriesModule,
     ProductsModule,
@@ -43,6 +45,7 @@ import { AdminModule } from './modules/admin/admin.module';
     ReviewsModule,
     FavoritesModule,
     AdminModule,
+    AiModule,
     PaymentModule
   ],
   controllers: [AppController],

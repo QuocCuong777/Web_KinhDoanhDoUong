@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Like, In } from 'typeorm';
+import { Repository, Like, In, IsNull, Not } from 'typeorm';
 import { Order } from '../../entities/order.entity';
+import { Payment } from '../../entities/payment.entity';
 import { OrderItem } from '../../entities/order-item.entity';
 import { OrderItemTopping } from '../../entities/order-item-topping.entity';
 import { Product } from '../../entities/product.entity';
@@ -18,12 +19,13 @@ import { InventoryTransaction } from '../../entities/inventory-transaction.entit
 import { Banner } from '../../entities/banner.entity';
 import { Review } from '../../entities/review.entity';
 import { Store } from '../../entities/store.entity';
-import { OrderStatus, RecordStatus, DiscountType, InventoryTransactionType } from '../../common/enums';
+import { OrderStatus, PaymentStatus, RecordStatus, DiscountType, InventoryTransactionType } from '../../common/enums';
 
 @Injectable()
 export class AdminService {
   constructor(
     @InjectRepository(Order) private readonly orderRepo: Repository<Order>,
+    @InjectRepository(Payment) private readonly paymentRepo: Repository<Payment>,
     @InjectRepository(OrderItem) private readonly orderItemRepo: Repository<OrderItem>,
     @InjectRepository(OrderItemTopping) private readonly orderItemToppingRepo: Repository<OrderItemTopping>,
     @InjectRepository(Product) private readonly productRepo: Repository<Product>,
@@ -44,15 +46,25 @@ export class AdminService {
 
   // 1. DASHBOARD & STATS
   async getStats() {
-    const [totalOrders, totalProducts, totalUsers, pendingOrders, completedOrders, cancelledOrders] =
-      await Promise.all([
-        this.orderRepo.count(),
-        this.productRepo.count({ where: { status: RecordStatus.ACTIVE } }),
-        this.userRepo.count(),
-        this.orderRepo.count({ where: { orderStatus: OrderStatus.PENDING } }),
-        this.orderRepo.count({ where: { orderStatus: OrderStatus.COMPLETED } }),
-        this.orderRepo.count({ where: { orderStatus: OrderStatus.CANCELLED } })
-      ]);
+    const [
+      totalOrders,
+      totalProducts,
+      totalUsers,
+      pendingOrders,
+      completedOrders,
+      cancelledOrders,
+      guestOrders,
+      memberOrders
+    ] = await Promise.all([
+      this.orderRepo.count(),
+      this.productRepo.count({ where: { status: RecordStatus.ACTIVE } }),
+      this.userRepo.count(),
+      this.orderRepo.count({ where: { orderStatus: OrderStatus.PENDING } }),
+      this.orderRepo.count({ where: { orderStatus: OrderStatus.COMPLETED } }),
+      this.orderRepo.count({ where: { orderStatus: OrderStatus.CANCELLED } }),
+      this.orderRepo.count({ where: { userId: IsNull() } }),
+      this.orderRepo.count({ where: { userId: Not(IsNull()) } })
+    ]);
 
     // Total Revenue (Completed orders)
     const revenueResult = await this.orderRepo
@@ -97,6 +109,49 @@ export class AdminService {
       totalRevenue: Number(p.totalRevenue || 0)
     }));
 
+    // Revenue by day (last 7 days)
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
+    sevenDaysAgo.setHours(0, 0, 0, 0);
+
+    const dailyRaw = await this.orderRepo
+      .createQueryBuilder('order')
+      .select("DATE_FORMAT(order.createdAt, '%Y-%m-%d')", 'date')
+      .addSelect('COUNT(order.orderId)', 'orders')
+      .addSelect(
+        `SUM(CASE WHEN order.orderStatus = '${OrderStatus.COMPLETED}' THEN order.total ELSE 0 END)`,
+        'revenue'
+      )
+      .where('order.createdAt >= :sevenDaysAgo', { sevenDaysAgo })
+      .groupBy("DATE_FORMAT(order.createdAt, '%Y-%m-%d')")
+      .orderBy('date', 'ASC')
+      .getRawMany();
+
+    const dailyMap = new Map<string, { orders: number; revenue: number }>();
+    for (const row of dailyRaw) {
+      dailyMap.set(row.date, {
+        orders: Number(row.orders || 0),
+        revenue: Number(row.revenue || 0)
+      });
+    }
+
+    const revenueByDay: { date: string; label: string; orders: number; revenue: number }[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const key = `${yyyy}-${mm}-${dd}`;
+      const found = dailyMap.get(key);
+      revenueByDay.push({
+        date: key,
+        label: `${dd}/${mm}`,
+        orders: found?.orders ?? 0,
+        revenue: found?.revenue ?? 0
+      });
+    }
+
     return {
       totalOrders,
       totalProducts,
@@ -104,14 +159,17 @@ export class AdminService {
       pendingOrders,
       completedOrders,
       cancelledOrders,
+      guestOrders,
+      memberOrders,
       totalRevenue,
       todayRevenue,
-      topProducts
+      topProducts,
+      revenueByDay
     };
   }
 
   // 2. ORDER MANAGEMENT
-  async getOrders(status?: string, search?: string) {
+  async getOrders(status?: string, search?: string, customerType?: string) {
     const qb = this.orderRepo
       .createQueryBuilder('order')
       .leftJoinAndSelect('order.user', 'user')
@@ -122,32 +180,48 @@ export class AdminService {
       qb.andWhere('order.orderStatus = :status', { status });
     }
 
+    if (customerType === 'guest') {
+      qb.andWhere('order.userId IS NULL');
+    } else if (customerType === 'member') {
+      qb.andWhere('order.userId IS NOT NULL');
+    }
+
     if (search) {
       qb.andWhere(
-        '(order.orderCode LIKE :search OR order.shipReceiverName LIKE :search OR order.shipPhone LIKE :search OR user.fullName LIKE :search)',
+        '(order.orderCode LIKE :search OR order.shipReceiverName LIKE :search OR order.shipPhone LIKE :search OR user.fullName LIKE :search OR user.email LIKE :search)',
         { search: `%${search}%` }
       );
     }
 
     const orders = await qb.getMany();
+    const orderIds = orders.map((o) => o.orderId);
+    const payments = orderIds.length
+      ? await this.paymentRepo.find({ where: { orderId: In(orderIds) } })
+      : [];
+    const paymentByOrder = new Map(payments.map((p) => [p.orderId, p]));
 
-    return orders.map((order) => ({
-      orderId: order.orderId,
-      orderCode: order.orderCode,
-      total: Number(order.total),
-      subtotal: Number(order.subtotal),
-      discount: Number(order.discount),
-      shippingFee: Number(order.shippingFee),
-      orderStatus: order.orderStatus,
-      paymentMethod: order.paymentMethod,
-      createdAt: order.createdAt,
-      shipReceiverName: order.shipReceiverName,
-      shipPhone: order.shipPhone,
-      customerName:
-        order.user?.fullName ?? order.guestName ?? order.shipReceiverName ?? 'Khách vãng lai',
-      isGuest: order.userId == null,
-      storeName: order.store?.storeName ?? 'Hệ thống'
-    }));
+    return orders.map((order) => {
+      const payment = paymentByOrder.get(order.orderId);
+      return {
+        orderId: order.orderId,
+        orderCode: order.orderCode,
+        total: Number(order.total),
+        subtotal: Number(order.subtotal),
+        discount: Number(order.discount),
+        shippingFee: Number(order.shippingFee),
+        orderStatus: order.orderStatus,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: payment?.status ?? PaymentStatus.PENDING,
+        createdAt: order.createdAt,
+        shipReceiverName: order.shipReceiverName,
+        shipPhone: order.shipPhone,
+        customerName:
+          order.user?.fullName ?? order.guestName ?? order.shipReceiverName ?? 'Khách vãng lai',
+        customerEmail: order.user?.email ?? order.guestEmail ?? null,
+        isGuest: order.userId == null,
+        storeName: order.store?.storeName ?? 'Hệ thống'
+      };
+    });
   }
 
   async getOrderDetail(id: number) {
@@ -191,20 +265,34 @@ export class AdminService {
       })
     );
 
-    const history = await this.historyRepo.find({
-      where: { orderId: id },
-      order: { createdAt: 'ASC' }
-    });
+    const [history, payment] = await Promise.all([
+      this.historyRepo.find({
+        where: { orderId: id },
+        order: { createdAt: 'ASC' }
+      }),
+      this.paymentRepo.findOne({ where: { orderId: id } })
+    ]);
 
     return {
       orderId: order.orderId,
       orderCode: order.orderCode,
+      isGuest: order.userId == null,
       subtotal: Number(order.subtotal),
       discount: Number(order.discount),
       shippingFee: Number(order.shippingFee),
       total: Number(order.total),
       orderStatus: order.orderStatus,
       paymentMethod: order.paymentMethod,
+      paymentStatus: payment?.status ?? PaymentStatus.PENDING,
+      payment: payment
+        ? {
+            paymentId: payment.paymentId,
+            method: payment.method,
+            amount: Number(payment.amount),
+            status: payment.status,
+            paidAt: payment.paidAt
+          }
+        : null,
       note: order.note,
       createdAt: order.createdAt,
       customer: {
@@ -256,6 +344,22 @@ export class AdminService {
       orderId,
       orderStatus: status
     };
+  }
+
+  async updatePaymentStatus(orderId: number, status: string) {
+    if (!Object.values(PaymentStatus).includes(status as PaymentStatus)) {
+      throw new BadRequestException('Trạng thái thanh toán không hợp lệ');
+    }
+    const payment = await this.paymentRepo.findOne({ where: { orderId } });
+    if (!payment) {
+      throw new NotFoundException('Không tìm thấy thông tin thanh toán của đơn hàng');
+    }
+    payment.status = status as PaymentStatus;
+    if (status === PaymentStatus.PAID && !payment.paidAt) {
+      payment.paidAt = new Date();
+    }
+    await this.paymentRepo.save(payment);
+    return { message: 'Đã cập nhật trạng thái thanh toán', orderId, status: payment.status };
   }
 
   // 3. PRODUCT, VARIANT & TOPPING MANAGEMENT

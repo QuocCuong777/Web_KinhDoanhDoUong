@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Order } from '../../entities/order.entity';
+import { Payment } from '../../entities/payment.entity';
 import { OrderItem } from '../../entities/order-item.entity';
 import { OrderItemTopping } from '../../entities/order-item-topping.entity';
 import { Product } from '../../entities/product.entity';
@@ -26,6 +27,7 @@ import { AdminService } from './admin.service';
   imports: [
     TypeOrmModule.forFeature([
       Order,
+      Payment,
       OrderItem,
       OrderItemTopping,
       Product,

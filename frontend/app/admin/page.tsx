@@ -1,8 +1,31 @@
 'use client';
 
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import {
+  Coffee,
+  LayoutDashboard,
+  ShoppingBag,
+  CupSoda,
+  Sparkles,
+  FolderTree,
+  Users,
+  TicketPercent,
+  Warehouse,
+  Image as ImageIcon,
+  Star,
+  Store,
+  ExternalLink,
+  LogOut,
+  RefreshCw,
+  ShieldCheck,
+  Menu,
+  X,
+  CheckCircle2
+} from 'lucide-react';
 import { formatImageUrl } from '@/lib/format';
+import RevenueChart, { RevenueDayPoint } from '@/components/admin/RevenueChart';
 
 // Types
 type Category = { categoryId: number; categoryName: string; description: string | null; status?: string; productCount?: number };
@@ -31,8 +54,10 @@ type Order = {
   shippingFee: number;
   orderStatus: string;
   paymentMethod: string;
+  paymentStatus?: string;
   createdAt: string;
   customerName: string;
+  customerEmail?: string | null;
   shipReceiverName: string;
   shipPhone: string;
   storeName?: string;
@@ -53,6 +78,13 @@ type OrderDetailItem = {
 };
 type OrderDetail = Order & {
   note: string | null;
+  payment?: {
+    paymentId: number;
+    method: string;
+    amount: number;
+    status: string;
+    paidAt: string | null;
+  } | null;
   customer: { fullName: string; email: string; phone: string };
   shipping: { receiverName: string; phone: string; street: string; ward: string; district: string; province: string };
   store: { storeId: number; storeName: string } | null;
@@ -132,9 +164,12 @@ type StatsData = {
   pendingOrders: number;
   completedOrders: number;
   cancelledOrders: number;
+  guestOrders?: number;
+  memberOrders?: number;
   totalRevenue: number;
   todayRevenue: number;
   topProducts: { productName: string; totalSold: number; totalRevenue: number }[];
+  revenueByDay?: RevenueDayPoint[];
 };
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
@@ -148,6 +183,34 @@ const orderStatuses = [
   ['cancelled', 'Đã hủy', 'bg-rose-100 text-rose-800 border-rose-300']
 ] as const;
 
+function paymentMethodText(method: string) {
+  switch (method) {
+    case 'cod':
+      return 'Tiền mặt (COD)';
+    case 'bank_transfer':
+      return 'Chuyển khoản QR';
+    case 'momo':
+      return 'Ví MoMo';
+    case 'vnpay':
+      return 'VNPay';
+    default:
+      return method;
+  }
+}
+
+function paymentStatusBadge(status?: string) {
+  switch (status) {
+    case 'paid':
+      return { label: 'Đã thanh toán', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
+    case 'failed':
+      return { label: 'Thất bại', cls: 'bg-rose-100 text-rose-800 border-rose-200' };
+    case 'refunded':
+      return { label: 'Đã hoàn tiền', cls: 'bg-slate-100 text-slate-700 border-slate-200' };
+    default:
+      return { label: 'Chờ thanh toán', cls: 'bg-amber-100 text-amber-800 border-amber-200' };
+  }
+}
+
 async function responseData<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -159,6 +222,7 @@ async function responseData<T>(response: Response): Promise<T> {
 export default function AdminPage() {
   const router = useRouter();
   const [section, setSection] = useState('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -168,6 +232,7 @@ export default function AdminPage() {
   const [stats, setStats] = useState<StatsData | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [orderFilterStatus, setOrderFilterStatus] = useState('');
+  const [orderCustomerType, setOrderCustomerType] = useState<'' | 'member' | 'guest'>('');
   const [orderSearch, setOrderSearch] = useState('');
   const [selectedOrderDetail, setSelectedOrderDetail] = useState<OrderDetail | null>(null);
 
@@ -229,6 +294,7 @@ export default function AdminPage() {
       } else if (section === 'orders') {
         let path = '/admin/orders?';
         if (orderFilterStatus) path += `status=${orderFilterStatus}&`;
+        if (orderCustomerType) path += `customerType=${orderCustomerType}&`;
         if (orderSearch) path += `search=${encodeURIComponent(orderSearch)}&`;
         const data = await request<Order[]>(path);
         setOrders(data || []);
@@ -299,7 +365,7 @@ export default function AdminPage() {
     if (ready) {
       void loadData();
     }
-  }, [ready, section, orderFilterStatus]);
+  }, [ready, section, orderFilterStatus, orderCustomerType]);
 
   // Handlers
   const handleToast = (msg: string) => {
@@ -322,6 +388,23 @@ export default function AdminPage() {
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái');
+    }
+  }
+
+  async function changePaymentStatus(orderId: number, status: string) {
+    try {
+      await request(`/admin/orders/${orderId}/payment-status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status })
+      });
+      handleToast(`Đã cập nhật thanh toán đơn #${orderId}`);
+      if (selectedOrderDetail && selectedOrderDetail.orderId === orderId) {
+        const detail = await request<OrderDetail>(`/admin/orders/${orderId}`);
+        setSelectedOrderDetail(detail);
+      }
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lỗi cập nhật thanh toán');
     }
   }
 
@@ -650,104 +733,234 @@ export default function AdminPage() {
     );
   }
 
-  const menu = [
-    ['dashboard', '📊 Tổng quan', 'Dashboard thống kê'],
-    ['orders', '📦 Đơn hàng', 'Quản lý đơn & giao hàng'],
-    ['products', '🧋 Sản phẩm', 'Danh mục & biến thể size'],
-    ['toppings', '🍬 Topping', 'Topping đồ uống kèm theo'],
-    ['categories', '🗂️ Danh mục', 'Phân loại đồ uống'],
-    ['users', '👥 Tài khoản', 'Khách hàng & nhân viên'],
-    ['coupons', '🎟️ Mã giảm giá', 'Voucher & khuyến mãi'],
-    ['inventory', '🏬 Kho hàng', 'Theo dõi tồn kho'],
-    ['banners', '🖼️ Banner', 'Ảnh quảng cáo trang chủ'],
-    ['reviews', '⭐ Đánh giá', 'Phản hồi từ khách hàng'],
-    ['stores', '🏪 Cửa hàng', 'Chi nhánh chuỗi đồ uống']
-  ] as const;
+  const menuGroups: {
+    title: string;
+    items: { key: string; label: string; desc: string; Icon: typeof LayoutDashboard }[];
+  }[] = [
+    {
+      title: 'Kinh doanh',
+      items: [
+        { key: 'dashboard', label: 'Tổng quan', desc: 'Thống kê & biểu đồ', Icon: LayoutDashboard },
+        { key: 'orders', label: 'Đơn hàng', desc: 'Quản lý đơn & giao hàng', Icon: ShoppingBag }
+      ]
+    },
+    {
+      title: 'Thực đơn & Kho',
+      items: [
+        { key: 'products', label: 'Sản phẩm', desc: 'Đồ uống & size', Icon: CupSoda },
+        { key: 'toppings', label: 'Topping', desc: 'Topping kèm theo', Icon: Sparkles },
+        { key: 'categories', label: 'Danh mục', desc: 'Phân loại món', Icon: FolderTree },
+        { key: 'inventory', label: 'Kho hàng', desc: 'Theo dõi tồn kho', Icon: Warehouse }
+      ]
+    },
+    {
+      title: 'Khách hàng & Marketing',
+      items: [
+        { key: 'users', label: 'Tài khoản', desc: 'Khách hàng & nhân viên', Icon: Users },
+        { key: 'coupons', label: 'Mã giảm giá', desc: 'Voucher & ưu đãi', Icon: TicketPercent },
+        { key: 'banners', label: 'Banner', desc: 'Quảng cáo trang chủ', Icon: ImageIcon },
+        { key: 'reviews', label: 'Đánh giá', desc: 'Phản hồi khách hàng', Icon: Star }
+      ]
+    },
+    {
+      title: 'Hệ thống',
+      items: [
+        { key: 'stores', label: 'Cửa hàng', desc: 'Chi nhánh Coffee House', Icon: Store }
+      ]
+    }
+  ];
+
+  const allMenuItems = menuGroups.flatMap((g) => g.items);
+  const activeMenuItem = allMenuItems.find((item) => item.key === section);
 
   return (
     <div className="min-h-screen bg-[linear-gradient(135deg,#f8f5f0_0%,#fffcf8_55%,#f8efe2_100%)] text-[#2e211b]">
       {/* Toast message */}
       {message && (
-        <div className="fixed top-5 right-5 z-50 animate-bounce rounded-2xl bg-[#6f4e37] px-5 py-3 text-sm font-semibold text-white shadow-xl">
-          ✅ {message}
+        <div className="fixed right-5 top-5 z-50 flex items-center gap-2 rounded-2xl border border-emerald-200 bg-white px-5 py-3 text-sm font-semibold text-emerald-900 shadow-xl animate-fade-in-up">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+          {message}
         </div>
+      )}
+
+      {/* Mobile Top Bar */}
+      <div className="sticky top-0 z-40 flex items-center justify-between border-b border-[#e9dccf] bg-[rgba(255,252,248,0.95)] px-4 py-3 backdrop-blur-xl lg:hidden">
+        <Link href="/admin" className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#6f4e37] to-[#3f2a1d] text-white shadow-sm">
+            <Coffee className="h-4 w-4" />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="font-display text-sm font-bold tracking-[0.14em] text-[#2e211b]">
+              COFFEE HOUSE
+            </span>
+            <span className="rounded-md bg-[#d97745]/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-[#d97745]">
+              Admin
+            </span>
+          </div>
+        </Link>
+        <button
+          type="button"
+          onClick={() => setSidebarOpen((prev) => !prev)}
+          className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#e9dccf] bg-white text-[#3f2a1d]"
+          aria-label="Mở menu quản trị"
+        >
+          {sidebarOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+        </button>
+      </div>
+
+      {/* Mobile Backdrop */}
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-40 bg-[#2e211b]/40 backdrop-blur-sm lg:hidden"
+        />
       )}
 
       <div className="flex min-h-screen flex-col lg:flex-row">
         {/* Sidebar */}
-        <aside className="w-full border-b border-[#e9dccf] bg-[#fffcf8]/95 p-6 backdrop-blur-md lg:w-80 lg:border-b-0 lg:border-r">
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#f1d6b7] text-2xl shadow-sm">
-              ☕
-            </div>
-            <div>
-              <div className="text-xl font-bold tracking-tight text-[#4a3325]">Coffee & Tea Admin</div>
-              <div className="text-xs text-[#8c7a6b]">Hệ thống quản lý bán hàng</div>
-            </div>
+        <aside
+          className={`fixed inset-y-0 left-0 z-50 flex w-[272px] shrink-0 flex-col border-r border-[#e9dccf] bg-[#fffcf8] shadow-2xl transition-transform duration-300 lg:sticky lg:top-0 lg:z-30 lg:h-screen lg:translate-x-0 lg:shadow-none ${
+            sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          {/* Brand Logo — synced 100% with Home Header */}
+          <div className="flex items-center justify-between border-b border-[#f0e6d8] px-5 py-5">
+            <Link href="/" className="group flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#6f4e37] to-[#3f2a1d] text-white shadow-md shadow-[#6f4e37]/20 transition-transform group-hover:scale-105">
+                <Coffee className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-display text-base font-bold tracking-[0.14em] text-[#2e211b]">
+                    COFFEE HOUSE
+                  </span>
+                </div>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <span className="rounded-md bg-[#d97745]/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#d97745]">
+                    Admin
+                  </span>
+                  <span className="text-[11px] font-medium text-[#8c7a6b]">Quản trị hệ thống</span>
+                </div>
+              </div>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              className="rounded-lg p-1.5 text-[#8c7a6b] hover:bg-[#f8f5f0] lg:hidden"
+              aria-label="Đóng sidebar"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
 
-          <nav className="mt-8 space-y-1.5">
-            {menu.map(([key, label, desc]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => {
-                  setSection(key);
-                  setError('');
-                }}
-                className={`group flex w-full flex-col rounded-2xl px-4 py-3 text-left transition-all ${
-                  section === key
-                    ? 'bg-[#6f4e37] font-semibold text-white shadow-md shadow-[#6f4e37]/20'
-                    : 'text-[#6b5e55] hover:bg-[#f1d6b7]/40 hover:text-[#4a3325]'
-                }`}
-              >
-                <span className="text-sm font-semibold">{label}</span>
-                <span className={`text-[11px] ${section === key ? 'text-amber-200' : 'text-[#9e8d80]'}`}>
-                  {desc}
-                </span>
-              </button>
+          {/* Scrollable Grouped Navigation */}
+          <nav className="flex-1 space-y-5 overflow-y-auto px-3.5 py-5">
+            {menuGroups.map((group) => (
+              <div key={group.title}>
+                <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.18em] text-[#a39284]">
+                  {group.title}
+                </p>
+                <div className="space-y-1">
+                  {group.items.map(({ key, label, Icon }) => {
+                    const isActive = section === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          setSection(key);
+                          setError('');
+                          setSidebarOpen(false);
+                        }}
+                        className={`group flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-sm font-semibold transition-all ${
+                          isActive
+                            ? 'bg-gradient-to-r from-[#6f4e37] to-[#5a3d2b] text-white shadow-md shadow-[#6f4e37]/20'
+                            : 'text-[#5a4a40] hover:bg-[#f6efe6] hover:text-[#2e211b]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-3">
+                          <Icon
+                            className={`h-4 w-4 shrink-0 transition-colors ${
+                              isActive ? 'text-[#f4a261]' : 'text-[#8c7a6b] group-hover:text-[#6f4e37]'
+                            }`}
+                          />
+                          <span>{label}</span>
+                        </span>
+                        {key === 'orders' && stats && stats.pendingOrders > 0 && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              isActive
+                                ? 'bg-[#d97745] text-white'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {stats.pendingOrders}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             ))}
           </nav>
 
-          <div className="mt-8 rounded-2xl border border-[#e9dccf] bg-[#f8f5f0]/80 p-4">
-            <div className="text-xs font-semibold uppercase tracking-wider text-[#8c7a6b]">Trạng thái máy chủ</div>
-            <div className="mt-2 flex items-center gap-2 font-medium text-[#7a9b58]">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#7a9b58] animate-pulse"></span>
-              Kết nối backend ổn định
+          {/* Footer Actions */}
+          <div className="border-t border-[#f0e6d8] bg-[#faf6f2]/80 p-3.5 space-y-2">
+            <div className="flex items-center justify-between rounded-xl border border-[#e9dccf] bg-white px-3 py-2 text-[11px]">
+              <span className="font-medium text-[#6b5e55]">Backend API</span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                Online
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <Link
+                href="/"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e9dccf] bg-white px-3 py-2 text-xs font-semibold text-[#6f4e37] transition hover:border-[#c08a4b] hover:bg-[#f8f5f0]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Cửa hàng
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.clear();
+                  router.replace('/login');
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Đăng xuất
+              </button>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              localStorage.clear();
-              router.replace('/login');
-            }}
-            className="mt-6 flex w-full items-center justify-center gap-2 rounded-2xl border border-red-200 bg-red-50/80 px-4 py-3 text-sm font-semibold text-red-600 hover:bg-red-100 transition"
-          >
-            🚪 Đăng xuất hệ thống
-          </button>
         </aside>
 
         {/* Main Content Area */}
-        <main className="flex-1 p-6 lg:p-10">
+        <main className="min-w-0 flex-1 p-5 sm:p-6 lg:p-10">
           <header className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h1 className="text-3xl font-extrabold tracking-tight text-[#3f2a1d]">
-                {menu.find(([k]) => k === section)?.[1]}
+              <h1 className="font-display text-2xl font-bold tracking-tight text-[#2e211b] sm:text-3xl">
+                {activeMenuItem?.label || 'Tổng quan'}
               </h1>
-              <p className="mt-1 text-sm text-[#7a6b5f]">Bảng điều khiển và quản lý nghiệp vụ cửa hàng đồ uống.</p>
+              <p className="mt-1 text-sm text-[#7a6b5f]">
+                {activeMenuItem?.desc || 'Bảng điều khiển và quản lý nghiệp vụ cửa hàng đồ uống.'}
+              </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => void loadData()}
-                className="rounded-xl border border-[#e9dccf] bg-white px-4 py-2.5 text-xs font-semibold text-[#6f4e37] shadow-sm hover:bg-[#f8f5f0]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#e9dccf] bg-white px-4 py-2 text-xs font-semibold text-[#6f4e37] shadow-sm transition hover:border-[#d97745] hover:bg-[#faf6f2]"
               >
-                🔄 Tải lại dữ liệu
+                <RefreshCw className="h-3.5 w-3.5" />
+                Tải lại dữ liệu
               </button>
-              <div className="rounded-full border border-[#7a9b58] bg-[#f5f8ee] px-4 py-2 text-xs font-semibold text-[#7a9b58]">
-                Role: Administrator / Staff
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Administrator
               </div>
             </div>
           </header>
@@ -789,6 +1002,11 @@ export default function AdminPage() {
                 <StatCard icon="👥" label="Khách hàng & Tài khoản" value={stats.totalUsers} sub={`${stats.totalProducts} sản phẩm kinh doanh`} />
               </div>
 
+              {/* 7-Day Revenue Chart */}
+              {stats.revenueByDay && stats.revenueByDay.length > 0 && (
+                <RevenueChart data={stats.revenueByDay} />
+              )}
+
               {/* Status Breakdown & Top Selling */}
               <div className="grid gap-6 lg:grid-cols-3">
                 <div className="rounded-3xl border border-[#e9dccf] bg-white p-6 shadow-sm">
@@ -798,6 +1016,25 @@ export default function AdminPage() {
                     <StatusProgress label="Đã hoàn thành" count={stats.completedOrders} total={stats.totalOrders} color="bg-emerald-500" />
                     <StatusProgress label="Đã hủy" count={stats.cancelledOrders} total={stats.totalOrders} color="bg-rose-500" />
                   </div>
+                  {(stats.memberOrders !== undefined || stats.guestOrders !== undefined) && (
+                    <div className="mt-5 border-t border-[#f5ece3] pt-4 space-y-3">
+                      <div className="text-xs font-bold uppercase tracking-wider text-[#8c7a6b]">
+                        Phân loại khách đặt hàng
+                      </div>
+                      <StatusProgress
+                        label="Thành viên đăng nhập"
+                        count={stats.memberOrders ?? 0}
+                        total={stats.totalOrders}
+                        color="bg-indigo-500"
+                      />
+                      <StatusProgress
+                        label="Khách vãng lai"
+                        count={stats.guestOrders ?? 0}
+                        total={stats.totalOrders}
+                        color="bg-orange-500"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="rounded-3xl border border-[#e9dccf] bg-white p-6 shadow-sm lg:col-span-2">
@@ -842,7 +1079,27 @@ export default function AdminPage() {
               title="Quản Lý Đơn Hàng"
               count={`${orders.length} đơn hàng`}
               action={
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="inline-flex rounded-xl border border-[#e9dccf] bg-[#f8f5f0] p-1 text-xs font-semibold">
+                    {[
+                      ['', 'Tất cả'],
+                      ['member', 'Thành viên'],
+                      ['guest', 'Khách vãng lai']
+                    ].map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setOrderCustomerType(val as '' | 'member' | 'guest')}
+                        className={`rounded-lg px-3 py-1.5 transition ${
+                          orderCustomerType === val
+                            ? 'bg-[#6f4e37] text-white shadow-sm'
+                            : 'text-[#6b5e55] hover:text-[#2e211b]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
                   <input
                     type="text"
                     placeholder="Tìm mã đơn, tên, sđt..."
@@ -867,12 +1124,12 @@ export default function AdminPage() {
               }
             >
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[850px] text-left text-sm">
+                <table className="w-full min-w-[980px] text-left text-sm">
                   <thead className="border-b border-[#e9dccf] text-xs font-bold uppercase text-[#8c7a6b]">
                     <tr>
                       <th className="p-3.5">Mã đơn</th>
-                      <th className="p-3.5">Khách hàng</th>
-                      <th className="p-3.5">Cửa hàng</th>
+                      <th className="p-3.5">Khách hàng & Loại</th>
+                      <th className="p-3.5">Thanh toán</th>
                       <th className="p-3.5">Ngày đặt</th>
                       <th className="p-3.5">Tổng tiền</th>
                       <th className="p-3.5">Trạng thái</th>
@@ -882,14 +1139,41 @@ export default function AdminPage() {
                   <tbody className="divide-y divide-[#f5ece3]">
                     {orders.map((item) => {
                       const statusConfig = orderStatuses.find(([val]) => val === item.orderStatus);
+                      const payBadge = paymentStatusBadge(item.paymentStatus);
                       return (
                         <tr key={item.orderId} className="hover:bg-[#fcf9f5]">
-                          <td className="p-3.5 font-bold text-[#6f4e37]">{item.orderCode}</td>
                           <td className="p-3.5">
-                            <div className="font-medium text-[#2e211b]">{item.customerName}</div>
-                            <div className="text-xs text-[#8c7a6b]">{item.shipPhone}</div>
+                            <div className="font-bold text-[#6f4e37]">{item.orderCode}</div>
+                            <div className="text-[11px] text-[#8c7a6b]">{item.storeName}</div>
                           </td>
-                          <td className="p-3.5 text-xs text-[#6b5e55]">{item.storeName}</td>
+                          <td className="p-3.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-[#2e211b]">{item.customerName}</span>
+                              {item.isGuest ? (
+                                <span className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-orange-700">
+                                  Khách vãng lai
+                                </span>
+                              ) : (
+                                <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                                  Thành viên
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-xs text-[#8c7a6b]">
+                              {item.shipPhone}
+                              {item.customerEmail ? ` · ${item.customerEmail}` : ''}
+                            </div>
+                          </td>
+                          <td className="p-3.5">
+                            <div className="text-xs font-semibold text-[#3f2a1d]">
+                              {paymentMethodText(item.paymentMethod)}
+                            </div>
+                            <span
+                              className={`mt-1 inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${payBadge.cls}`}
+                            >
+                              {payBadge.label}
+                            </span>
+                          </td>
                           <td className="p-3.5 text-xs text-[#6b5e55]">
                             {new Date(item.createdAt).toLocaleString('vi-VN')}
                           </td>
@@ -917,12 +1201,19 @@ export default function AdminPage() {
                               onClick={() => void openOrderDetail(item.orderId)}
                               className="rounded-xl border border-[#6f4e37] bg-white px-3 py-1.5 text-xs font-semibold text-[#6f4e37] hover:bg-[#6f4e37] hover:text-white transition"
                             >
-                              🔍 Chi tiết
+                              Chi tiết
                             </button>
                           </td>
                         </tr>
                       );
                     })}
+                    {orders.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-sm text-[#8c7a6b]">
+                          Không có đơn hàng nào khớp bộ lọc.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1575,6 +1866,7 @@ export default function AdminPage() {
               order={selectedOrderDetail}
               onClose={() => setSelectedOrderDetail(null)}
               onStatusChange={(status, note) => void changeOrderStatus(selectedOrderDetail.orderId, status, note)}
+              onPaymentStatusChange={(status) => void changePaymentStatus(selectedOrderDetail.orderId, status)}
             />
           )}
         </main>
@@ -1633,20 +1925,34 @@ function Panel({ title, count, action, children }: { title: string; count: strin
 function OrderDetailModal({
   order,
   onClose,
-  onStatusChange
+  onStatusChange,
+  onPaymentStatusChange
 }: {
   order: OrderDetail;
   onClose: () => void;
   onStatusChange: (status: string, note?: string) => void;
+  onPaymentStatusChange: (status: string) => void;
 }) {
   const [noteInput, setNoteInput] = useState('');
+  const payBadge = paymentStatusBadge(order.payment?.status ?? order.paymentStatus);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
       <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#e9dccf] pb-4">
+        <div className="flex items-start justify-between border-b border-[#e9dccf] pb-4">
           <div>
-            <h3 className="text-xl font-bold text-[#3f2a1d]">Chi Tiết Đơn Hàng #{order.orderCode}</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-xl font-bold text-[#3f2a1d]">Chi Tiết Đơn Hàng #{order.orderCode}</h3>
+              {order.isGuest ? (
+                <span className="rounded-full border border-orange-200 bg-orange-50 px-2.5 py-0.5 text-xs font-bold text-orange-700">
+                  Khách vãng lai
+                </span>
+              ) : (
+                <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-bold text-indigo-700">
+                  Thành viên đã đăng nhập
+                </span>
+              )}
+            </div>
             <span className="text-xs text-[#8c7a6b]">Ngày đặt: {new Date(order.createdAt).toLocaleString('vi-VN')}</span>
           </div>
           <button type="button" onClick={onClose} className="rounded-full bg-[#f8f5f0] p-2 text-sm font-bold">
@@ -1659,18 +1965,24 @@ function OrderDetailModal({
           <div className="grid gap-4 sm:grid-cols-2 rounded-2xl bg-[#f8f5f0] p-4 text-xs">
             <div>
               <div className="font-bold text-[#6f4e37]">👤 Người Đặt Hàng</div>
-              <div className="mt-1 font-medium">{order.customer.fullName}</div>
-              <div>Email: {order.customer.email || 'N/A'}</div>
+              <div className="mt-1 font-semibold text-[#2e211b]">{order.customer.fullName}</div>
+              <div>Phân loại: <b>{order.isGuest ? 'Khách vãng lai' : 'Tài khoản thành viên'}</b></div>
+              <div>Email: {order.customer.email || 'Không cung cấp'}</div>
               <div>SĐT: {order.customer.phone}</div>
             </div>
             <div>
               <div className="font-bold text-[#6f4e37]">📍 Địa Chỉ Giao Hàng</div>
-              <div className="mt-1 font-medium">{order.shipping.receiverName} - {order.shipping.phone}</div>
+              <div className="mt-1 font-semibold text-[#2e211b]">{order.shipping.receiverName} - {order.shipping.phone}</div>
               <div>
                 {[order.shipping.street, order.shipping.ward, order.shipping.district, order.shipping.province]
                   .filter(Boolean)
                   .join(', ')}
               </div>
+              {order.note && (
+                <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-amber-900">
+                  <b>Ghi chú đơn:</b> {order.note}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1679,29 +1991,34 @@ function OrderDetailModal({
             <h4 className="font-bold text-[#3f2a1d] text-sm">Danh Sách Món Đã Đặt:</h4>
             <div className="mt-2 divide-y divide-[#f5ece3] border-y border-[#e9dccf]">
               {order.items.map((item) => (
-                <div key={item.orderItemId} className="py-3 flex justify-between items-center text-xs">
+                <div key={item.orderItemId} className="py-3 flex justify-between items-start gap-3 text-xs">
                   <div>
                     <div className="font-bold text-[#4a3325]">
-                      {item.productName} (Size {item.size}) x {item.quantity}
+                      {item.productName} (Size {item.size}) × {item.quantity}
                     </div>
                     {item.toppings.length > 0 && (
                       <div className="text-[11px] text-[#8c7a6b]">
-                        Topping: {item.toppings.map((t) => `${t.name} (+${t.price}đ)`).join(', ')}
+                        Topping: {item.toppings.map((t) => `${t.name} (+${t.price.toLocaleString('vi-VN')}đ)`).join(', ')}
                       </div>
                     )}
                     {(item.sugarLevel || item.iceLevel) && (
                       <div className="text-[11px] text-amber-700">
-                        Đường: {item.sugarLevel || '100%'} | Đá: {item.iceLevel || '100%'}
+                        Đường: {item.sugarLevel || '100%'} | Đá: {item.iceLevel || 'Bình thường'}
+                      </div>
+                    )}
+                    {item.note && (
+                      <div className="mt-1 inline-block rounded bg-[#f8f5f0] px-2 py-0.5 text-[11px] font-medium text-[#6f4e37]">
+                        Ghi chú món: {item.note}
                       </div>
                     )}
                   </div>
-                  <div className="font-extrabold text-[#6f4e37]">{item.lineTotal.toLocaleString('vi-VN')} đ</div>
+                  <div className="shrink-0 font-extrabold text-[#6f4e37]">{item.lineTotal.toLocaleString('vi-VN')} đ</div>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Pricing summary */}
+          {/* Pricing & Payment summary */}
           <div className="rounded-2xl border border-[#e9dccf] p-4 text-xs space-y-1.5">
             <div className="flex justify-between">
               <span>Tạm tính món:</span>
@@ -1718,20 +2035,64 @@ function OrderDetailModal({
               </div>
             )}
             <div className="flex justify-between border-t border-[#e9dccf] pt-2 text-sm font-extrabold text-[#3f2a1d]">
-              <span>Tổng thanh toán ({order.paymentMethod}):</span>
+              <span>Tổng thanh toán ({paymentMethodText(order.paymentMethod)}):</span>
               <span className="text-[#6f4e37]">{order.total.toLocaleString('vi-VN')} đ</span>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#f5ece3] pt-3">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[#6b5e55]">Trạng thái thanh toán:</span>
+                <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${payBadge.cls}`}>
+                  {payBadge.label}
+                </span>
+                {order.payment?.paidAt && (
+                  <span className="text-[11px] text-[#8c7a6b]">
+                    ({new Date(order.payment.paidAt).toLocaleString('vi-VN')})
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                {(order.payment?.status ?? order.paymentStatus) !== 'paid' && (
+                  <button
+                    type="button"
+                    onClick={() => onPaymentStatusChange('paid')}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
+                  >
+                    Xác nhận đã thanh toán
+                  </button>
+                )}
+                {(order.payment?.status ?? order.paymentStatus) === 'paid' && (
+                  <button
+                    type="button"
+                    onClick={() => onPaymentStatusChange('refunded')}
+                    className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    Đánh dấu hoàn tiền
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
           {/* Change Status */}
-          <div className="rounded-2xl bg-amber-50 p-4 border border-amber-200">
+          <div className="rounded-2xl bg-amber-50 p-4 border border-amber-200 space-y-3">
             <div className="font-bold text-xs text-[#6f4e37]">Cập nhật trạng thái đơn hàng</div>
-            <div className="mt-2 flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={noteInput}
+              onChange={(e) => setNoteInput(e.target.value)}
+              placeholder="Ghi chú nội bộ khi đổi trạng thái (tuỳ chọn)..."
+              className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs text-[#2e211b] outline-none focus:border-[#6f4e37]"
+            />
+            <div className="flex flex-wrap gap-2">
               {orderStatuses.map(([val, lbl]) => (
                 <button
                   key={val}
                   type="button"
-                  onClick={() => onStatusChange(val, noteInput)}
+                  onClick={() => {
+                    onStatusChange(val, noteInput || undefined);
+                    setNoteInput('');
+                  }}
                   className={`rounded-xl px-3 py-2 text-xs font-bold transition ${
                     order.orderStatus === val ? 'bg-[#6f4e37] text-white' : 'bg-white border border-[#e9dccf] text-[#4a3325]'
                   }`}
@@ -1741,6 +2102,29 @@ function OrderDetailModal({
               ))}
             </div>
           </div>
+
+          {/* Order History Timeline */}
+          {order.history && order.history.length > 0 && (
+            <div className="rounded-2xl border border-[#e9dccf] bg-[#fcfaf7] p-4">
+              <div className="font-bold text-xs text-[#6f4e37] mb-2.5">Lịch sử trạng thái đơn hàng</div>
+              <div className="space-y-2 text-xs">
+                {order.history.map((h, i) => {
+                  const cfg = orderStatuses.find(([v]) => v === h.status);
+                  return (
+                    <div key={i} className="flex flex-wrap items-center justify-between gap-2 border-l-2 border-[#d97745] pl-3">
+                      <div>
+                        <span className="font-bold text-[#2e211b]">{cfg ? cfg[1] : h.status}</span>
+                        {h.note && <span className="ml-2 text-[#6b5e55]">— {h.note}</span>}
+                      </div>
+                      <span className="text-[11px] text-[#8c7a6b]">
+                        {new Date(h.createdAt).toLocaleString('vi-VN')}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

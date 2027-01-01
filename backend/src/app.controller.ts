@@ -9,4 +9,9 @@ export class AppController {
   getRoot() {
     return this.appService.getHello();
   }
+
+  @Get('banners')
+  getBanners() {
+    return this.appService.getActiveBanners();
+  }
 }

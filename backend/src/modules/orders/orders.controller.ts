@@ -34,6 +34,16 @@ export class OrdersController {
     return this.ordersService.findGuestOrder(user.userId, user.role, orderCode, phone);
   }
 
+  @Post('validate-coupon')
+  @UseGuards(JwtAuthGuard)
+  validateCoupon(
+    @CurrentUser() user: AuthUser,
+    @Body('code') code: string,
+    @Body('subtotal') subtotal: number
+  ) {
+    return this.ordersService.previewCoupon(user.userId, code, Number(subtotal || 0));
+  }
+
   @Post()
   @UseGuards(JwtAuthGuard)
   create(@CurrentUser() user: AuthUser, @Body() dto: CreateOrderDto) {

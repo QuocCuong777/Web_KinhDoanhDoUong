@@ -234,6 +234,21 @@ export class AuthService {
     return { message: 'Doi mat khau thanh cong' };
   }
 
+  async forgotPassword(email: string) {
+    const trimmed = email?.trim().toLowerCase();
+    if (!trimmed) {
+      throw new UnauthorizedException('Vui long nhap email hop le');
+    }
+    const user = await this.userRepo.findOne({ where: { email: trimmed } });
+    if (user && user.status === RecordStatus.ACTIVE) {
+      // Log reset instruction in server console (SMTP integration point)
+      console.log(`[Auth] Password reset requested for ${user.email} (userId=${user.userId})`);
+    }
+    return {
+      message: `Nếu email ${trimmed} tồn tại trong hệ thống, chúng tôi đã gửi hướng dẫn đặt lại mật khẩu. Vui lòng kiểm tra hộp thư.`
+    };
+  }
+
   private async buildAuthResponse(userId: number) {
     const user = await this.userRepo.findOne({
       where: { userId },

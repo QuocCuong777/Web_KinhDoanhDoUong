@@ -5,6 +5,7 @@ import Script from 'next/script';
 import { useRouter } from 'next/navigation';
 import { useState, useCallback } from 'react';
 import Header from '@/components/Header';
+import { useCart, useToast } from '@/components/Providers';
 import { login, loginWithGoogle, loginWithFacebook } from '@/lib/api';
 
 /* ── Khai báo type cho Google & Facebook SDK ─────────────────────── */
@@ -28,6 +29,8 @@ declare global {
 
 export default function LoginPage() {
   const router = useRouter();
+  const { mergeGuestCartToUser } = useCart();
+  const { toast } = useToast();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -37,17 +40,19 @@ export default function LoginPage() {
 
   /* ── Xử lý kết quả sau khi đăng nhập thành công ──────────────── */
   const handleAuthSuccess = useCallback(
-    (res: { accessToken: string; user: { role: string } }) => {
+    async (res: { accessToken: string; user: { role: string; fullName?: string } }) => {
       localStorage.setItem('accessToken', res.accessToken);
       localStorage.setItem('user', JSON.stringify(res.user));
-      if (res.user.role === 'admin') {
+      await mergeGuestCartToUser(res.accessToken);
+      toast(`Chào mừng ${res.user.fullName || 'bạn'} quay trở lại!`, 'success');
+      if (res.user.role === 'admin' || res.user.role === 'staff') {
         router.push('/admin');
       } else {
         router.push('/');
       }
       router.refresh();
     },
-    [router]
+    [router, mergeGuestCartToUser, toast]
   );
 
   /* ── Đăng nhập Email / Password ───────────────────────────────── */

@@ -193,6 +193,12 @@ export class OrdersService {
   }
 
   async createGuestOrder(dto: CreateGuestOrderDto) {
+    if (dto.paymentMethod === PaymentMethod.COD) {
+      throw new BadRequestException(
+        'Khách vãng lai bắt buộc thanh toán trước (Chuyển khoản QR, MoMo hoặc VNPay)'
+      );
+    }
+
     const lineItems = await this.prepareLineItemsFromDto(dto.items);
     const subtotal = lineItems.reduce((sum, item) => sum + item.lineTotal, 0);
     const shippingFee = DEFAULT_SHIPPING_FEE;
@@ -489,16 +495,22 @@ export class OrdersService {
       throw new NotFoundException('Khong tim thay don hang');
     }
 
-    const items = await this.orderItemRepo.find({ where: { orderId } });
+    const items = await this.orderItemRepo.find({
+      where: { orderId },
+      relations: ['variant', 'variant.product']
+    });
     const enrichedItems = [];
 
     for (const item of items) {
       const toppings = await this.orderItemToppingRepo.find({
-        where: { orderItemId: item.orderItemId }
+        where: { orderItemId: item.orderItemId },
+        relations: ['topping']
       });
       enrichedItems.push({
         orderItemId: item.orderItemId,
         variantId: item.variantId,
+        productName: item.variant?.product?.name ?? `Món #${item.variantId}`,
+        size: item.variant?.size ?? '',
         quantity: item.quantity,
         unitPrice: Number(item.unitPrice),
         lineTotal: Number(item.lineTotal),
@@ -507,6 +519,7 @@ export class OrdersService {
         note: item.note,
         toppings: toppings.map((t) => ({
           toppingId: t.toppingId,
+          name: t.topping?.name ?? `Topping #${t.toppingId}`,
           quantity: t.quantity,
           price: Number(t.price)
         }))
@@ -557,6 +570,28 @@ export class OrdersService {
       shipWard: order.shipWard,
       shipStreet: order.shipStreet,
       createdAt: order.createdAt
+    };
+  }
+
+  async previewCoupon(userId: number, code: string, subtotal: number) {
+    if (!code?.trim()) {
+      throw new BadRequestException('Vui lòng nhập mã giảm giá');
+    }
+    const coupon = await this.validateCoupon(code.trim(), subtotal, userId);
+    const isFreeship = coupon.code.toUpperCase() === 'FREESHIP';
+    const shippingFee = isFreeship ? 0 : DEFAULT_SHIPPING_FEE;
+    const discount = isFreeship ? 0 : this.calculateDiscount(coupon, subtotal);
+
+    return {
+      code: coupon.code,
+      discountType: coupon.discountType,
+      discountValue: Number(coupon.discountValue),
+      isFreeship,
+      discount,
+      shippingFee,
+      message: isFreeship
+        ? 'Áp dụng thành công: Miễn phí giao hàng!'
+        : `Áp dụng thành công: Giảm ${discount.toLocaleString('vi-VN')}đ!`
     };
   }
 
